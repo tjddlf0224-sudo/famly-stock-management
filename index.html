@@ -738,6 +738,9 @@
             </select>
             <div id="realizedProfitList"></div>
         </div>
+
+        <!-- 자녀별 해외주식 양도차익·기본공제 남은 금액 (#88, 어림) -->
+        <div class="card" id="overseasGainCard" style="display:none;"></div>
     </div>
 
     <!-- 벤치마킹 서브탭 -->
@@ -3445,8 +3448,60 @@
         if (typeof renderRealizedDetail === 'function') renderRealizedDetail();
     }
 
+    // #88 자녀별 해외주식(해외 상장) 연간 양도차익 + 기본공제 250만 남은 금액 — 숫자만, 어림
+    const OVERSEAS_GAIN_MEMBERS = ['윤채현', '윤시환'];
+    const OVERSEAS_GAIN_DEDUCTION = 2500000;
+    function calcOverseasGain(member, year) {
+        const logs = RAW_DATA.filter(r => String(r[0]).trim() === member && !isNaN(new Date(r[1])))
+            .sort((a,b) => new Date(a[1]) - new Date(b[1]));
+        const pf = {}; let gain = 0, sells = 0;
+        logs.forEach(row => {
+            let tk = String(row[2]).trim().toUpperCase();
+            if (/^\d{1,5}$/.test(tk)) tk = tk.padStart(6, '0');
+            const type = String(row[4]).trim(), qty = Number(row[5]) || 0, price = Number(row[6]) || 0;
+            const fx = row[7] ? Number(row[7]) : 1, amt = price * qty * fx;
+            if (type === '매수') { if (!pf[tk]) pf[tk] = { qty: 0, cost: 0 }; pf[tk].qty += qty; pf[tk].cost += amt; }
+            else if (type === '매도') {
+                const p = pf[tk]; if (!p || p.qty <= 0) return;
+                const cb = p.cost / p.qty * qty;
+                if (/^[A-Z]/.test(tk) && new Date(row[1]).getFullYear() === year) { gain += amt - cb; sells++; }
+                p.qty -= qty; p.cost -= cb; if (p.qty <= 0.000001) delete pf[tk];
+            }
+            else if (type === '액면분할출고') { if (pf[tk]) pf[tk].qty -= qty; }
+            else if (type === '액면분할입고') { if (!pf[tk]) pf[tk] = { qty: 0, cost: 0 }; pf[tk].qty += qty; }
+        });
+        return { gain, sells };
+    }
+    function renderOverseasGainCard() {
+        const card = document.getElementById('overseasGainCard');
+        if (!card) return;
+        const members = currentUser === '가족 전체' ? OVERSEAS_GAIN_MEMBERS
+            : (OVERSEAS_GAIN_MEMBERS.includes(currentUser) ? [currentUser] : []);
+        if (members.length === 0) { card.style.display = 'none'; return; }
+        const sel = document.getElementById('yearSelect');
+        const year = (sel && /^\d{4}$/.test(sel.value)) ? Number(sel.value) : new Date().getFullYear();
+        const fmt = n => Math.round(n).toLocaleString();
+        const rows = members.map(m => {
+            const { gain } = calcOverseasGain(m, year);
+            const left = Math.max(0, OVERSEAS_GAIN_DEDUCTION - Math.max(0, gain));
+            const over = Math.max(0, gain - OVERSEAS_GAIN_DEDUCTION);
+            const gCol = gain > 0 ? 'var(--up)' : gain < 0 ? 'var(--down)' : 'var(--text-main)';
+            return `<tr style="border-bottom:1px solid var(--border-color);">
+                <td style="padding:10px 8px;text-align:center;color:var(--text-main);">${m.slice(1)}</td>
+                <td style="padding:10px 8px;text-align:right;color:${gCol};">${gain > 0 ? '+' : ''}${fmt(gain)}</td>
+                <td style="padding:10px 8px;text-align:right;font-weight:bold;color:var(--text-main);">${fmt(left)}${over > 0 ? `<div style="font-size:11px;font-weight:normal;color:var(--text-sub);">넘은 금액 ${fmt(over)}</div>` : ''}</td></tr>`;
+        }).join('');
+        card.style.display = '';
+        card.innerHTML = `<h3>해외주식 양도차익 <span style="font-size:12px;font-weight:normal;color:var(--text-sub);">${year}년 · 어림</span></h3>
+            <div style="overflow-x:auto;border:1px solid var(--border-color);border-radius:8px;"><table style="width:100%;font-size:13px;border-collapse:collapse;">
+            <thead><tr style="background:var(--bg);border-bottom:2px solid var(--border-color);color:var(--text-sub);"><th style="padding:10px;text-align:center;">이름</th><th style="padding:10px;text-align:right;">실현 차익</th><th style="padding:10px;text-align:right;">공제 250만 중 남음</th></tr></thead>
+            <tbody>${rows}</tbody></table></div>
+            <div style="font-size:11px;color:var(--text-sub);margin-top:8px;line-height:1.5;">원장 환율·평균단가 기준 어림값입니다. 신고는 결제일 환율·수수료로 계산해 다를 수 있습니다. 국내 상장 ETF는 빠집니다.</div>`;
+    }
+
     function renderRealizedDetail() {
         const container = document.getElementById('detailContainer'), yearSelect = document.getElementById('yearSelect');
+        try { renderOverseasGainCard(); } catch (e) { console.warn('overseasGain', e); }
         if (!container || !yearSelect) return;
         container.innerHTML = '';
         const selectedValue = yearSelect.value;
