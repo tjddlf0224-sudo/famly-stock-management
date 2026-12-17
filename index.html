@@ -6528,6 +6528,37 @@
         return { value, rating, dateStr };
     }
 
+    // 2026-10-26: 구글 서버는 CNN이 막아서, 앱이 받은 현재값 + 최근 30일 이력을 GAS에 넘김
+    //   → 모닝 브리핑이 쓰고, 시트 '공포탐욕'에 하루 한 줄씩 쌓임(앱을 며칠 안 열어도 다음에 열 때 빈 날을 메움). 접속당 1번, 실패해도 무시
+    function _fngSendToGas(data) {
+        try {
+            const parsed = _parseFNG(data);
+            const fg = (data && data.fear_and_greed) || {}, cnnTs = String(fg.timestamp || '');
+            if (parsed && !window._fngSaved && GAS_ID_TOKEN && /^\d{4}-\d{2}-\d{2}T/.test(cnnTs)) {
+                window._fngSaved = true;
+                const rmap = { 'extreme fear': '극단적 공포', 'fear': '공포', 'neutral': '중립', 'greed': '탐욕', 'extreme greed': '극단적 탐욕' };
+                const hist = (((data.fear_and_greed_historical || {}).data) || []).slice(-30).map(function(p) {
+                    return { d: new Date(p.x).toISOString().slice(0, 10), v: Math.round(Number(p.y)), r: rmap[String(p.rating || '').toLowerCase()] || String(p.rating || ''), ts: new Date(p.x).toISOString() };
+                });
+                fetch(CHART_GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ idToken: GAS_ID_TOKEN, type: 'saveFng', cur: { value: parsed.value, rating: parsed.rating || '', ts: cnnTs }, hist: hist }) })
+                    .then(function(r) { return r.json(); }).then(function(j) { console.log('[FNG] 시트 기록', j); })
+                    .catch(function(e) { window._fngSaved = false; console.warn('[FNG] 시트 기록 실패', e); });
+            }
+        } catch (e) {}
+    }
+
+    // 2026-12-18: 시장분석 탭을 안 열면 기록이 안 돼 11/26 이후 시트가 멈췄음 → 로그인 직후 화면과 상관없이 한 번 CNN 직접 조회 후 기록
+    function _fngDailySave() {
+        if (window._fngSaved) return;
+        const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        if (ac) setTimeout(function() { ac.abort(); }, 8000);
+        fetch('https://production.dataviz.cnn.io/index/fearandgreed/graphdata', ac ? { signal: ac.signal } : undefined)
+            .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(_fngSendToGas)
+            .catch(function(e) { console.warn('[FNG] 로그인 후 조회 실패', e && e.message); });
+    }
+
     function fetchFearGreed() {
         // ① GAS가 미리 가져온 데이터 우선 사용
         const gasData = (typeof LAST_FETCHED_DATA !== 'undefined' && LAST_FETCHED_DATA && LAST_FETCHED_DATA.fearGreed)
@@ -6585,20 +6616,7 @@
             renderFearGreedCard(_fngCache);
             renderSignalBannerUS();
             try { window._fngCnnHist = ((data.fear_and_greed_historical || {}).data) || []; renderFngChart(); } catch (e) {}
-            // 2026-10-26: 구글 서버는 CNN이 막아서, 앱이 받은 현재값 + 최근 30일 이력을 GAS에 넘김
-            //   → 모닝 브리핑이 쓰고, 시트 '공포탐욕'에 하루 한 줄씩 쌓임(앱을 며칠 안 열어도 다음에 열 때 빈 날을 메움). 접속당 1번, 실패해도 무시
-            try {
-                const fg = data.fear_and_greed || {}, cnnTs = String(fg.timestamp || '');
-                if (!window._fngSaved && /^\d{4}-\d{2}-\d{2}T/.test(cnnTs)) {
-                    window._fngSaved = true;
-                    const rmap = { 'extreme fear': '극단적 공포', 'fear': '공포', 'neutral': '중립', 'greed': '탐욕', 'extreme greed': '극단적 탐욕' };
-                    const hist = (((data.fear_and_greed_historical || {}).data) || []).slice(-30).map(function(p) {
-                        return { d: new Date(p.x).toISOString().slice(0, 10), v: Math.round(Number(p.y)), r: rmap[String(p.rating || '').toLowerCase()] || String(p.rating || ''), ts: new Date(p.x).toISOString() };
-                    });
-                    fetch(CHART_GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: JSON.stringify({ idToken: GAS_ID_TOKEN, type: 'saveFng', cur: { value: parsed.value, rating: parsed.rating || '', ts: cnnTs }, hist: hist }) }).catch(function() {});
-                }
-            } catch (e) {}
+            _fngSendToGas(data);
         }
 
         function onFail() {
@@ -9274,6 +9292,7 @@
     _started = true;
     // 그림 아이콘 등 다 받을 때(window load)까지 기다리지 않고 바로 시작(11/09 — 맥에서도 load 3.3초)
     if (early) fetchDataFromServer(true); else fetchData();
+    setTimeout(function() { try { _fngDailySave(); } catch (e) {} }, 6000);   // 공포탐욕 시트 매일 기록(12-18)
   });
 </script>
 
